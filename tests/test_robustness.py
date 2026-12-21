@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import logging
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
@@ -11,6 +12,8 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
+from custom_components.anker_prime_charger import library
+from custom_components.anker_prime_charger.solixapi.api import AnkerSolixApi
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 
@@ -104,3 +107,43 @@ async def test_fast_updates_log_errors_once(
     assert (
         caplog.text.count("Fast updates: the real-time trigger could not be sent") == 1
     )
+
+
+class NeverConnects:
+    """A paho client whose broker can't be reached (paho keeps retrying)."""
+
+    connect_timeout = 0.4
+
+    def __init__(self) -> None:
+        self.running = False
+
+    def is_connected(self) -> bool:
+        return False
+
+    def connect_async(self, **kwargs: object) -> None:
+        pass
+
+    def loop_start(self) -> None:
+        self.running = True
+
+    def disconnect(self) -> None:
+        pass
+
+    def loop_stop(self) -> None:
+        self.running = False
+
+
+async def test_failed_mqtt_connect_stops_paho(hass: HomeAssistant) -> None:
+    """A failed connect stops paho's network thread (issue #1).
+
+    It kept retrying, each failed attempt leaving a thread and a socket behind
+    until Home Assistant ran out of file descriptors.
+    """
+    api = AnkerSolixApi("a@b.c", "x", "DE", None, logging.getLogger("test"))
+    api.mqttsession = await hass.async_add_executor_job(
+        library._new_mqtt_session, hass, api
+    )
+    api.mqttsession.client = client = NeverConnects()
+
+    assert await api.startMqttSession() is None
+    assert not client.running

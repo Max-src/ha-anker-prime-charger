@@ -5,6 +5,14 @@ Notable changes to the Anker Prime Charger integration. Earlier versions are des
 
 ## [Unreleased]
 
+### Fixed
+
+- When the Anker MQTT server couldn't be reached (an internet outage), each failed connection
+  attempt left a network thread and its socket running, retrying forever. After a few hours,
+  Home Assistant ran out of file descriptors and stopped
+  ([#1](https://github.com/Max-src/ha-anker-prime-charger/issues/1)). A failed attempt now
+  stops them.
+
 ## [0.19.0] - 2026-11-07
 
 ### Added

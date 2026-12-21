@@ -14,6 +14,8 @@ import hashlib
 from pathlib import Path
 from typing import Any, Final
 
+from paho.mqtt import client as mqtt
+
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -131,11 +133,36 @@ async def async_start_mqtt(
     return await api.startMqttSession(message_callback=message_callback)
 
 
-def _new_mqtt_session(hass: HomeAssistant, api: AnkerSolixApi) -> AnkerSolixMqttSession:
-    # (the constructor creates the library's folder: file system work)
-    session = AnkerSolixMqttSession(apisession=api.apisession)
-    session._auth_cache_dir = storage_dir(hass)  # noqa: SLF001
-    return session
+class MqttSession(AnkerSolixMqttSession):
+    """The library's MQTT session, stopping paho when a connect fails.
+
+    The library connects with connect_async and loop_start, and on failure
+    only drops the client (its cleanup stops a connected client only): paho's
+    network thread keeps retrying with its own socket. Left running, every
+    failed attempt leaked a thread and a socket, until Home Assistant ran out
+    of file descriptors (issue #1).
+    """
+
+    def __init__(self, hass: HomeAssistant, api: AnkerSolixApi) -> None:
+        """Create the session; its certificate files go to storage_dir.
+
+        (The constructor creates the library's folder: run in the executor.)
+        """
+        super().__init__(apisession=api.apisession)
+        self._hass = hass
+        self._auth_cache_dir = storage_dir(hass)
+
+    async def connect_client_async(self, keepalive: int = 60) -> mqtt.Client | None:
+        """Connect as the library does; stop paho's thread if it didn't connect."""
+        client = await super().connect_client_async(keepalive)
+        if client is not None and not client.is_connected():
+            # (stopping joins the thread: in the executor)
+            await self._hass.async_add_executor_job(_stop_client, client)
+        return client
+
+
+def _new_mqtt_session(hass: HomeAssistant, api: AnkerSolixApi) -> MqttSession:
+    return MqttSession(hass, api)
 
 
 async def async_stop_mqtt(hass: HomeAssistant, api: AnkerSolixApi) -> None:
@@ -158,9 +185,16 @@ async def async_stop_mqtt(hass: HomeAssistant, api: AnkerSolixApi) -> None:
 
 def _stop_mqtt(api: AnkerSolixApi, session: AnkerSolixMqttSession) -> None:
     if (client := session.client) is not None:
-        client.disconnect()
-        client.loop_stop()
+        _stop_client(client)
     api.stopMqttSession()
+
+
+def _stop_client(client: mqtt.Client) -> None:
+    """Disconnect paho's client and stop its network thread (joins it)."""
+    with contextlib.suppress(Exception):
+        client.disconnect()
+    with contextlib.suppress(Exception):
+        client.loop_stop()
 
 
 def message_type(data: Any) -> str:
