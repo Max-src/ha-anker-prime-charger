@@ -22,9 +22,12 @@
  * tinted and its cable outlined: what a tap would open.
  *
  * `controls` add tap areas the same way (data-control="knob"): around the
- * knob, and around two arrows drawn on the glass beside the display
- * ("dimmer", "brighter"). A control in `busy` (its command on its way)
- * pulses.
+ * knob, and around two arrows drawn on the glass, near its left and right
+ * ends ("left", "right"). The hovered knob glows; a control in `busy` (its
+ * command on its way) pulses.
+ *
+ * The tints (class "highlight") are drawn with their surface, not with the
+ * tap areas: a cable in front of one hides it, as it hides the port.
  *
  * Each drawn part has a key ("front", "side-3", "cable-c1"), so Lit moves its
  * elements instead of drawing them anew when the parts are drawn in another
@@ -48,6 +51,13 @@ const USB_C = { ids: ["c1", "c2", "c3", "c4"], gap: 35, v: H - 12, width: 20, he
 // The power page: the total output; each USB-C port's power, just above it
 // (whatever the screen shows; the USB-A ports': SIDE_POWER)
 const POWER_PAGE = { total: H * 0.36, port: H - 21 };
+// A port's page (the 3D card's arrows), the glass to itself (no USB-C port's
+// power above its port): the port's name, large, on the left; its power, and
+// its voltage and current in a smaller line under it, on the right; all
+// vertically centred on the glass above the USB-C ports (its 6-46)
+const PORT_PAGE = { name: 54, values: 128, middle: 26 };
+PORT_PAGE.power = PORT_PAGE.middle - 6;
+PORT_PAGE.detail = PORT_PAGE.middle + 11;
 // The display under the glass (2.4:1, as its 480 x 200 pixels), above the
 // ports: where the clock screensaver is drawn
 const DISPLAY = { width: 84, height: 35, v: 9 };
@@ -57,24 +67,26 @@ const KNOB = { u: 25, v: H * 0.55, radius: 11, height: 6 };
 const USB_A = { ids: ["a1", "a2"], u: [67, 104], v: H * 0.55, width: 22, height: 9 };
 // Each USB-A port's power, on the side just above it
 const SIDE_POWER = { v: USB_A.v - 13 };
-// The arrows on the glass, either side of the display (their centres)
+// The arrows on the glass, near its left and right ends (their centres)
 const ARROWS = {
-  dimmer: { u: DISPLAY.u - 12, pointing: -1 },
-  brighter: { u: DISPLAY.u + DISPLAY.width + 12, pointing: 1 },
-  v: DISPLAY.v + DISPLAY.height / 2,
+  left: { u: GLASS.inset + 10, pointing: -1 },
+  right: { u: W - GLASS.inset - 10, pointing: 1 },
+  // the glass's middle (it spans 5-59)
+  v: H / 2,
   size: 4.5,
 };
 // The tap areas: from above a port's power to below the port (2D, mm)
 const HIT = {
   front: { width: USB_C.gap - 3, top: POWER_PAGE.port - 6, bottom: H - 3 },
   side: { width: 34, top: SIDE_POWER.v - 6, bottom: USB_A.v + USB_A.height / 2 + 4 },
-  // the arrows': above the USB-C ports' (from POWER_PAGE.port - 6)
-  arrow: { width: 22, top: ARROWS.v - 12, bottom: ARROWS.v + 10 },
+  // the arrows': beside the USB-C ports' (C1's starts at 37), the glass's
+  // height but for a 2 mm margin (it spans 5-59)
+  arrow: { width: 18, top: GLASS.inset + 1, bottom: H - GLASS.inset - 1 },
   knob: { radius: KNOB.radius + 4 },
 };
 // Plugs (like Apple's braided cables): a soft white housing with rounded
 // edges, out of a thin metal collar; its size around the port, length,
-// narrowing; then the braided cord
+// narrowing (USB-C a little; USB-A not: a box); then the braided cord
 const PLUG = {
   margin: 2,
   collar: 1.5,
@@ -82,7 +94,7 @@ const PLUG = {
   // corners, as a share of the housing's smaller half-size: USB-C rounded,
   // USB-A almost square
   roundness: { usb_c: 0.75, usb_a: 0.25 },
-  taper: 0.94,
+  taper: { usb_c: 0.94, usb_a: 1 },
   steps: 4,
 };
 const CORD = { width: 6.5, reach: 85 };
@@ -276,10 +288,10 @@ function port(view, s, id, u, v, width, height, radius, active) {
 }
 
 /** A port's tap area on a surface, around (u, v) from `top` to `bottom`. */
-function hitArea(view, s, id, u, { width, top, bottom }, hovered, label) {
+function hitArea(view, s, id, u, { width, top, bottom }, label) {
   const v = (top + bottom) / 2;
   return svg`<rect
-    class="hit ${id === hovered ? "hover" : ""}"
+    class="hit"
     data-port=${id}
     tabindex="0"
     role="button"
@@ -290,11 +302,10 @@ function hitArea(view, s, id, u, { width, top, bottom }, hovered, label) {
 }
 
 /** A control's tap area: around the knob's top, or around an arrow. */
-function controlArea(view, control, hovered, busy) {
-  const classes = ["hit", control.id === hovered ? "hover" : "", busy.has(control.id) ? "busy" : ""].join(" ");
+function controlArea(view, control) {
   if (control.id === "knob") {
     return svg`<circle
-      class=${classes}
+      class="hit"
       data-control="knob"
       tabindex="0"
       role="button"
@@ -306,15 +317,48 @@ function controlArea(view, control, hovered, busy) {
   const { u } = ARROWS[control.id];
   const { width, top, bottom } = HIT.arrow;
   return svg`<rect
-    class=${classes}
+    class="hit"
     data-control=${control.id}
     tabindex="0"
     role="button"
     aria-label=${control.label}
     aria-disabled=${control.disabled ? "true" : "false"}
     transform=${placement(view, FRONT, u, (top + bottom) / 2)}
-    x=${u - width / 2} y=${top} width=${width} height=${bottom - top} rx="3"
+    x=${u - width / 2} y=${top} width=${width} height=${bottom - top} rx="4"
   />`;
+}
+
+/** How a tap area shows: "hover" (under the mouse, or the port whose page
+ * the screen shows: `shown`), "busy" (its command on its way), both, or ""
+ * (not at all). */
+function marking(id, hovered, busy, shown) {
+  return [id === hovered || id === shown ? "hover" : "", busy.has(id) ? "busy" : ""].filter(Boolean).join(" ");
+}
+
+/** A tap area's tint on its surface, around (u, v) from `top` to `bottom`. */
+function highlight(view, s, u, { width, top, bottom }, classes) {
+  const v = (top + bottom) / 2;
+  return svg`<rect
+    class="highlight ${classes}"
+    transform=${placement(view, s, u, v)}
+    x=${u - width / 2} y=${top} width=${width} height=${bottom - top} rx="4"
+  />`;
+}
+
+/** The front's tints: the USB-C ports' (on a port's page, `shown`, lower:
+ * no power above the port, the page's text there) and the arrows'. */
+function frontHighlights(view, hovered, busy, shown) {
+  const tints = [];
+  const box = shown ? { ...HIT.front, top: PORT_PAGE.detail + 6 } : HIT.front;
+  USB_C.ids.forEach((id, i) => {
+    const classes = marking(id, hovered, busy, shown);
+    if (classes) tints.push(highlight(view, FRONT, W / 2 + (i - 1.5) * USB_C.gap, box, classes));
+  });
+  for (const id of ["left", "right"]) {
+    const classes = marking(id, hovered, busy);
+    if (classes) tints.push(highlight(view, FRONT, ARROWS[id].u, HIT.arrow, classes));
+  }
+  return tints;
 }
 
 /** The display's content (480 x 200), drawn in its place on the front. */
@@ -334,20 +378,25 @@ function frontText(view, cls, u, v, value, port = "") {
 
 /** What the screen shows (see chargerModel's `screen`), drawn on the glass,
  * dimmed by its brightness (20-100 %; less than the charger dims, so that it
- * stays readable). A note isn't dimmed. */
+ * stays readable). A note isn't dimmed; a long one is written smaller. */
 function screenContent(view, screen, brightness) {
   if (screen.mode === "off") return "";
-  if (screen.mode === "note") return frontText(view, "screen", W / 2, POWER_PAGE.total, screen.text);
-  const content =
-    screen.mode === "clock"
-      ? display(view, screen.content)
-      : frontText(view, "screen", W / 2, POWER_PAGE.total, screen.total);
+  if (screen.mode === "note") {
+    return frontText(view, screen.small ? "screen small" : "screen", W / 2, POWER_PAGE.total, screen.text);
+  }
+  let content;
+  if (screen.mode === "clock") content = display(view, screen.content);
+  else if (screen.mode === "port") {
+    content = svg`${frontText(view, "screen name", PORT_PAGE.name, PORT_PAGE.middle, screen.name)}
+      ${frontText(view, "screen", PORT_PAGE.values, PORT_PAGE.power, screen.power)}
+      ${frontText(view, "screen small", PORT_PAGE.values, PORT_PAGE.detail, screen.detail)}`;
+  } else content = frontText(view, "screen", W / 2, POWER_PAGE.total, screen.total);
   if (brightness === null || brightness === undefined) return content;
   const level = Math.max(0, Math.min(1, (brightness - 20) / 80));
   return svg`<g opacity=${(0.5 + 0.5 * level).toFixed(2)}>${content}</g>`;
 }
 
-/** The arrows beside the display, for the controls "dimmer" and "brighter". */
+/** The arrows on the glass, for the controls "left" and "right". */
 function arrows(view, controls) {
   return controls
     .filter((control) => ARROWS[control.id])
@@ -371,7 +420,7 @@ function usbCPower(view, portPower) {
   );
 }
 
-function frontFace(view, inUse, screen, portPower, controls, brightness) {
+function frontFace(view, inUse, screen, portPower, controls, brightness, hovered, busy, shown) {
   const glass = roundedRect(
     GLASS.inset,
     GLASS.inset - 1,
@@ -386,16 +435,18 @@ function frontFace(view, inUse, screen, portPower, controls, brightness) {
     <polygon class="glass" points=${view.screen(glass)} fill=${COLOURS.glass} />
     ${screenContent(view, screen, brightness)}
     ${arrows(view, controls)}
-    ${usbCPower(view, portPower)}
+    ${screen.mode === "port" ? "" : usbCPower(view, portPower)}
     ${ports}
+    ${frontHighlights(view, hovered, busy, shown)}
   `);
 }
 
 /** The right side's details (its surface is one of the body's strips). */
-function rightDetails(view, inUse, portPower) {
+function rightDetails(view, inUse, portPower, hovered, busy, shown) {
   const middle = at(RIGHT, D / 2, H / 2);
   if (!view.facing(RIGHT.normal, middle)) return null;
-  // the knob: discs stacked out from the side (its edge), then its top
+  // the knob: discs stacked out from the side (its edge), then its top (and
+  // its tint, under the mouse or while its command is on its way)
   const knob = [];
   const edge = view.shade(COLOURS.knob.map((c) => c * 0.7), RIGHT.normal);
   for (let out = 0; out < KNOB.height; out += 0.5) {
@@ -406,7 +457,8 @@ function rightDetails(view, inUse, portPower) {
   knob.push(svg`<circle transform=${top} cx=${KNOB.u} cy=${KNOB.v} r=${KNOB.radius}
       fill=${view.shade(COLOURS.knob, RIGHT.normal)} />
     <circle transform=${top} cx=${KNOB.u} cy=${KNOB.v} r=${KNOB.radius - 1.2}
-      fill="url(#knob-top)" />`);
+      fill="url(#knob-top)" />
+    <circle class="knob-tint" transform=${top} cx=${KNOB.u} cy=${KNOB.v} r=${KNOB.radius} />`);
   const ports = USB_A.ids.map((id, i) =>
     port(view, RIGHT, id, USB_A.u[i], USB_A.v, USB_A.width, USB_A.height, 0.8, inUse.has(id)),
   );
@@ -417,11 +469,15 @@ function rightDetails(view, inUse, portPower) {
     return svg`<text class="side-power" data-port=${id} transform=${placement(view, RIGHT, u, SIDE_POWER.v)}
       x=${u} y=${SIDE_POWER.v}>${value}</text>`;
   });
+  const tints = USB_A.ids.map((id, i) => {
+    const classes = marking(id, hovered, busy, shown);
+    return classes ? highlight(view, RIGHT, USB_A.u[i], HIT.side, classes) : "";
+  });
   return {
     key: "right",
     // just in front of the side, so drawn over it
     depth: view.project(middle)[2] + 0.01,
-    draw: svg`${ports}${power}${knob}`,
+    draw: svg`${ports}${power}${tints}<g class="knob ${marking("knob", hovered, busy)}">${knob}</g>`,
   };
 }
 
@@ -482,15 +538,16 @@ function plugAt(view, s, kind, u, v, width, height) {
   const collar = roundedProfile(w - 1, h - 1, Math.max(0.5, radius - 1));
   const faces = [
     ...roundedBlock(view, s, u, v, collar, 0, PLUG.collar, 1, COLOURS.collar),
-    ...roundedBlock(view, s, u, v, housing, PLUG.collar, length, PLUG.taper, COLOURS.plug),
+    ...roundedBlock(view, s, u, v, housing, PLUG.collar, length, PLUG.taper[kind], COLOURS.plug),
   ];
   return { faces, end: at(s, u, v, length), centre: at(s, u, v, length / 2) };
 }
 
 /**
  * A braided cord from a plug's end: straight out, then down to the desk,
- * onward. Drawn as its outline, the cord, and two rows of short dashes that
- * cross like a braid.
+ * onward. Drawn as a round tube, shaded like the plugs: its shadowed edges
+ * (the cord's colour, darker), the cord, two rows of faint short dashes that
+ * cross like a braid, then a soft light along its top.
  */
 function cord(view, start, out, spread) {
   const desk = -H / 2 + CORD.width / 2;
@@ -510,10 +567,15 @@ function cord(view, start, out, spread) {
   }
   const line = view.screen(points);
   const colour = view.shade(COLOURS.cord, [0, 1, 0]);
-  return svg`<polyline class="cord-edge" points=${line} />
+  const edge = view.shade(
+    COLOURS.cord.map((c) => c * 0.78),
+    [0, 1, 0],
+  );
+  return svg`<polyline class="cord-edge" points=${line} stroke=${edge} />
     <polyline class="cord" points=${line} stroke=${colour} />
     <polyline class="braid" points=${line} />
-    <polyline class="braid second" points=${line} />`;
+    <polyline class="braid second" points=${line} />
+    <polyline class="cord-light" points=${line} />`;
 }
 
 // Draw order of the cables: the body sits between them
@@ -524,18 +586,25 @@ const AFTER_BODY = 1e6;
  * the cable is in front of the whole body: drawn after it (by depth: the
  * body's faces are large, their middle can be nearer than a plug at their
  * edge). Otherwise it is behind: drawn before the body, which hides all of
- * it but what sticks out, and its cord before its plug.
+ * it but what sticks out.
+ *
+ * The cord starts where the plug ends: when the viewer is further out than
+ * the plug's end, the cord is in front of the plug (drawn after it);
+ * otherwise (seen from the side, at a grazing angle, or from behind) the
+ * plug is in front of the cord.
  */
-function cable(view, s, id, kind, u, v, width, height, spread, hovered) {
+function cable(view, s, id, kind, u, v, width, height, spread, hovered, shown) {
   const plug = plugAt(view, s, kind, u, v, width, height);
   const seen = view.facing(s.normal, at(s, u, v));
+  const beyond = view.facing(s.normal, plug.end);
+  const faces = seen ? plug.faces : [...plug.faces].reverse();
   const line = cord(view, plug.end, s.normal, spread);
   const depth = view.project(plug.centre)[2];
   return {
     key: `cable-${id}`,
     depth: seen ? AFTER_BODY + depth : -AFTER_BODY + depth,
-    draw: svg`<g class=${id === hovered ? "hover" : ""} data-port=${id}>
-      ${seen ? svg`${plug.faces}${line}` : svg`${line}${[...plug.faces].reverse()}`}
+    draw: svg`<g class=${id === hovered || id === shown ? "hover" : ""} data-port=${id}>
+      ${beyond ? svg`${faces}${line}` : svg`${line}${faces}`}
     </g>`,
   };
 }
@@ -552,10 +621,14 @@ function cable(view, s, id, kind, u, v, width, height, spread, hovered) {
  * `tappable`: each port gets a tap area (see the top of this file);
  * `hovered`: the id of the port under the mouse, highlighted; `portLabel`:
  * a tap area's label, from its port's name ("C1"); `controls`: the knob's
- * and the arrows' tap areas, [{id: "knob" | "dimmer" | "brighter", label,
+ * and the arrows' tap areas, [{id: "knob" | "left" | "right", label,
  * disabled}]; `busy`: the ids of the controls whose command is on its way;
  * `brightness`: the screen's (20-100 %), dims what it shows. The screen can
- * also show a short note: {mode: "note", text}.
+ * also show a short note: {mode: "note", text, small} (small: written
+ * smaller, for a name), or a port's page: {mode: "port", port: "c1", name:
+ * "C1", power: "7.2 W", detail: "20.0 V · 0.36 A"} (the port and its cable
+ * highlighted as under the mouse, the USB-C ports' power not written over
+ * the screen).
  */
 export function chargerModel({
   yaw,
@@ -573,23 +646,25 @@ export function chargerModel({
   brightness = null,
 }) {
   const view = viewer(yaw, pitch);
+  // a port's page: its port (and cable) highlighted as under the mouse
+  const shown = screen.mode === "port" ? screen.port : undefined;
   const items = [
     ...bodySides(view),
-    frontFace(view, inUse, screen, portPower, controls, brightness),
+    frontFace(view, inUse, screen, portPower, controls, brightness, hovered, busy, shown),
     face(view, "back", BACK, ""),
-    rightDetails(view, inUse, portPower),
+    rightDetails(view, inUse, portPower, hovered, busy, shown),
   ];
   USB_C.ids.forEach((id, i) => {
     if (!cables || !inUse.has(id)) return;
     const u = W / 2 + (i - 1.5) * USB_C.gap;
     // the cords fan out a little, as when they lie on a desk
     const spread = [(i - 1.5) * 18, 0, 0];
-    items.push(cable(view, FRONT, id, "usb_c", u, USB_C.v, USB_C.width, USB_C.height, spread, hovered));
+    items.push(cable(view, FRONT, id, "usb_c", u, USB_C.v, USB_C.width, USB_C.height, spread, hovered, shown));
   });
   USB_A.ids.forEach((id, i) => {
     if (!cables || !inUse.has(id)) return;
     const spread = [0, 0, (0.5 - i) * 20];
-    items.push(cable(view, RIGHT, id, "usb_a", USB_A.u[i], USB_A.v, USB_A.width, USB_A.height, spread, hovered));
+    items.push(cable(view, RIGHT, id, "usb_a", USB_A.u[i], USB_A.v, USB_A.width, USB_A.height, spread, hovered, shown));
   });
   const drawn = items.filter(Boolean).sort((a, b) => a.depth - b.depth);
   // the tap areas of the ports and controls on the surfaces seen
@@ -598,17 +673,17 @@ export function chargerModel({
   const rightSeen = view.facing(RIGHT.normal, at(RIGHT, D / 2, H / 2));
   if (tappable && frontSeen) {
     USB_C.ids.forEach((id, i) =>
-      hits.push({ id, draw: hitArea(view, FRONT, id, W / 2 + (i - 1.5) * USB_C.gap, HIT.front, hovered, portLabel) }),
+      hits.push({ id, draw: hitArea(view, FRONT, id, W / 2 + (i - 1.5) * USB_C.gap, HIT.front, portLabel) }),
     );
   }
   if (tappable && rightSeen) {
     USB_A.ids.forEach((id, i) =>
-      hits.push({ id, draw: hitArea(view, RIGHT, id, USB_A.u[i], HIT.side, hovered, portLabel) }),
+      hits.push({ id, draw: hitArea(view, RIGHT, id, USB_A.u[i], HIT.side, portLabel) }),
     );
   }
   for (const control of controls) {
     if (control.id === "knob" ? !rightSeen : !frontSeen) continue;
-    hits.push({ id: control.id, draw: controlArea(view, control, hovered, busy) });
+    hits.push({ id: control.id, draw: controlArea(view, control) });
   }
   const interactive = tappable || controls.length > 0;
   return svg`<svg class=${interactive ? "tappable" : ""} viewBox=${viewBox(zoom)}
@@ -637,6 +712,13 @@ export const modelStyles = css`
     text-anchor: middle;
     dominant-baseline: middle;
   }
+  .screen.small {
+    font-size: 10px;
+  }
+  .screen.name {
+    font-size: 28px;
+    font-weight: 700;
+  }
   .port-power {
     fill: #e8edf2;
     /* readable over the clock's picture too */
@@ -648,7 +730,7 @@ export const modelStyles = css`
     text-anchor: middle;
     dominant-baseline: middle;
   }
-  /* a port's tap area: invisible, outlined when focused from the keyboard */
+  /* a tap area: invisible, outlined when focused from the keyboard */
   .hit {
     fill: transparent;
     stroke: none;
@@ -658,14 +740,24 @@ export const modelStyles = css`
     stroke: var(--primary-color);
     stroke-width: 1px;
   }
-  /* the port under the mouse: what a tap opens */
-  .hit.hover {
+  /* the port or arrow under the mouse (what a tap opens), on its surface */
+  .highlight,
+  .knob-tint {
+    fill: transparent;
+    pointer-events: none;
+  }
+  .highlight.hover {
     fill: color-mix(in srgb, var(--primary-color) 22%, transparent);
     stroke: var(--primary-color);
     stroke-width: 0.8px;
   }
-  g.hover {
+  /* a cable or the knob under the mouse: glowing around its shape */
+  g.hover,
+  g.knob.busy {
     filter: drop-shadow(0 0 1.5px var(--primary-color)) drop-shadow(0 0 1.5px var(--primary-color));
+  }
+  .knob.hover .knob-tint {
+    fill: color-mix(in srgb, var(--primary-color) 25%, transparent);
   }
   .tappable [data-port]:not([data-port=""]),
   .tappable [data-control] {
@@ -675,7 +767,8 @@ export const modelStyles = css`
     cursor: default;
   }
   /* a control whose command is on its way */
-  .hit.busy {
+  .highlight.busy,
+  .knob.busy .knob-tint {
     fill: color-mix(in srgb, var(--primary-color) 30%, transparent);
     animation: busy 0.9s ease-in-out infinite alternate;
   }
@@ -688,11 +781,12 @@ export const modelStyles = css`
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .hit.busy {
+    .highlight.busy,
+    .knob.busy .knob-tint {
       animation: none;
     }
   }
-  /* the arrows beside the display */
+  /* the arrows on the glass */
   .arrow {
     fill: none;
     stroke: #e8edf2;
@@ -724,31 +818,38 @@ export const modelStyles = css`
     fill: var(--anker-port-active-color);
     stroke: color-mix(in srgb, var(--anker-port-active-color) 55%, #0b0e12);
   }
-  /* the braided cord: outline, cord, then two rows of dashes, staggered */
+  /* the braided cord, a round tube: its shadowed edges, the cord, two rows
+     of faint dashes (staggered), a soft light along its top */
   .cord,
   .cord-edge,
+  .cord-light,
   .braid {
     fill: none;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  .cord {
+  .cord-edge {
     stroke-width: 6.5;
   }
-  /* a thin dark line around the cord, as in a drawing */
-  .cord-edge {
-    stroke: #6f767d;
-    stroke-width: 7.4;
+  .cord {
+    stroke-width: 4.6;
+  }
+  .cord-light {
+    stroke: #ffffff;
+    stroke-width: 1.6;
+    stroke-opacity: 0.6;
+    transform: translate(-0.4px, -0.9px);
   }
   .braid {
-    stroke: #d2d7dc;
-    stroke-width: 4.5;
-    stroke-dasharray: 1.3 1.3;
+    stroke: #8d959d;
+    stroke-opacity: 0.14;
+    stroke-width: 4;
+    stroke-dasharray: 1 1;
     stroke-linecap: butt;
-    transform: translate(0.6px, -0.6px);
+    transform: translate(0.5px, -0.5px);
   }
   .braid.second {
-    stroke-dashoffset: 1.3;
-    transform: translate(-0.6px, 0.6px);
+    stroke-dashoffset: 1;
+    transform: translate(-0.5px, 0.5px);
   }
 `;

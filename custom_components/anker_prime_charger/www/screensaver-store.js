@@ -119,9 +119,10 @@ function showKept(key) {
 }
 
 /** The picture of the charger's screensaver, from the integration (undefined: not there). */
-async function fetchPicture(hass, deviceId, imageKey) {
+async function fetchPicture(hass, deviceId, theme, imageKey) {
   try {
-    const response = await hass.fetchWithAuth(IMAGE_URL + encodeURIComponent(deviceId));
+    const url = `${IMAGE_URL}${encodeURIComponent(deviceId)}?theme=${encodeURIComponent(theme)}`;
+    const response = await hass.fetchWithAuth(url);
     // the theme changed meanwhile: that picture is for another key
     if (!response.ok || response.headers.get("X-Image-Key") !== imageKey) return undefined;
     return await response.blob();
@@ -131,17 +132,19 @@ async function fetchPicture(hass, deviceId, imageKey) {
 }
 
 /**
- * The integration's screensaver; the picture fetched only when it is new.
- * `missing`: it has a picture that couldn't be fetched (not kept).
+ * The integration's screensaver of `theme` (asked by its name: the answer is
+ * that theme's, even while the charger changes themes); the picture fetched
+ * only when it is new. `missing`: it has a picture that couldn't be fetched
+ * (not kept).
  */
-async function ask(hass, deviceId, key) {
-  const answer = await hass.callWS({ type: "anker_prime_charger/screensaver", device_id: deviceId });
+async function ask(hass, deviceId, theme, key) {
+  const answer = await hass.callWS({ type: "anker_prime_charger/screensaver", device_id: deviceId, theme });
   const value = { kind: answer.kind, name: answer.name, image_key: answer.image_key || null };
   const before = kept.get(key);
   if (value.image_key && value.image_key === before?.image_key && before.blob) {
     value.blob = before.blob;
   } else if (value.image_key) {
-    value.blob = await fetchPicture(hass, deviceId, value.image_key);
+    value.blob = await fetchPicture(hass, deviceId, theme, value.image_key);
     if (!value.blob) return { value, missing: true };
   }
   if (value.kind) store(key, value);
@@ -174,7 +177,7 @@ export function watchScreensaver(hass, deviceId, theme, onValue) {
     const done = (async () => {
       await loadKept();
       showKept(key);
-      const { value, missing } = await ask(hass, deviceId, key);
+      const { value, missing } = await ask(hass, deviceId, theme, key);
       if (differs(key, value, missing)) publish(key, shown(value));
       if (missing) asked.delete(key); // the picture: asked again next time
     })();

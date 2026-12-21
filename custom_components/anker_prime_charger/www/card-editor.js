@@ -72,9 +72,16 @@ class ChargerCardEditor extends LitElement {
     ></ha-form>`;
   }
 
-  /** The schema, with its buttons' labels in the user's language. */
+  /** The schema, with its buttons' labels in the user's language; an option
+   * with `shownWhen` ({option: value}) only while that option has that value. */
   _localSchema() {
-    return [DEVICE_FIELD, ...this.schema].map((item) => {
+    const data = this._withDefaults();
+    const shown = (item) => Object.entries(item.shownWhen || {}).every(([name, value]) => data[name] === value);
+    return [DEVICE_FIELD, ...this.schema].filter(shown).map((item) => {
+      if (item.shownWhen) {
+        const { shownWhen, ...rest } = item;
+        item = rest;
+      }
       const options = item.selector?.button_toggle?.options;
       if (!options) return item;
       const translated = options.map((option) => ({ ...option, label: t(this.hass, option.label) }));

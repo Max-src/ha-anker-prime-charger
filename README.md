@@ -407,9 +407,15 @@ power or its cable opens its power history, as on the outputs card; the port und
 highlighted), whether to **Show zoom and turn buttons** (off by default: zoom out and in, turn
 left and right; held down, they repeat), what **Pressing the knob** does (**Wakes the screen**,
 the default, with [**Wake screen**](#screen-and-clock); or **Does nothing**), the **Arrows beside
-the screen** (**None**, the default, or **Brightness**: two arrows on the glass dim and brighten
-the charger's screen, 5 % a tap; taps in a row are sent as one change once you stop, and the card's
-screen shows the brightness meanwhile, then dims with it), whether to **Rotate by dragging** (on by
+the screen** (two arrows on the glass, near its ends: **None**, the default; **Brightness**: they
+dim and brighten the charger's screen, 10 % a tap, and the card's screen dims with it; or **Clock
+theme**: they choose the previous or next [**Clock theme**](#screen-and-clock), going round the
+list; the charger's screen doesn't wake for a theme change. Taps in a row are sent as one change
+once you stop, and the card's screen shows the brightness or the theme's name meanwhile; or
+**Ports**: they go through the total and each port in use, the card's screen showing the port's
+name, power, voltage and current, and the port highlighted; with **Port arrows wake the charger** (on by default) the charger's
+screen also wakes on its power page once you stop tapping, as the knob does: the charger has no
+page of a port that Home Assistant can show), whether to **Rotate by dragging** (on by
 default; off, the charger stays as it is shown), whether to **Show plugged-in cables** (on by
 default; off, the ports with a device are only lit), whether to **Show each port's power** (on by
 default: above each USB-C port with a device, as the charger's power page shows it, and on the
@@ -514,7 +520,8 @@ show_cables: true # a cable in each port with a device (default true)
 port_history: true # tap a port (or its cable): its power history (default true)
 show_controls: false # zoom and turn buttons in its corner (default false)
 knob: wake # tap the knob: wake (wake the screen, default) or none
-arrows: none # arrows beside the screen: none (default) or brightness
+arrows: none # arrows beside the screen: none (default), brightness, theme or ports
+ports_wake: true # ports: the arrows also wake the charger's screen (default true)
 view_id: k3x9q2 # set by the editor: the card's own saved view
 ```
 

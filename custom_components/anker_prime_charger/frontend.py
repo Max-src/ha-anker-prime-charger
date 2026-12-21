@@ -238,22 +238,32 @@ def ws_charger(
 
 
 @websocket_command(
-    {vol.Required("type"): WS_SCREENSAVER, vol.Optional("device_id"): str}
+    {
+        vol.Required("type"): WS_SCREENSAVER,
+        vol.Optional("device_id"): str,
+        vol.Optional("theme"): str,
+    }
 )
 @callback
 def ws_screensaver(
     hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The charger's clock screensaver: the selected theme, for the 3D card.
+    """A clock screensaver of the charger, for the 3D card.
+
+    The theme named `theme` (as in the Clock theme list), else the selected
+    one. The card keeps it by that name: asked by name, the answer is that
+    theme's even while the charger is changing themes (asked for the selected
+    one, it could be the next one already).
 
     Its kind ("style_1" ... "style_3": a Standard Style the charger draws;
     "stock"; "custom"), its name, and for a picture (stock themes, custom
     images) its key: the same as long as the picture is (ScreensaverImageView
-    serves it). Kind None when the charger hasn't reported its theme yet.
+    serves it). Kind None when the charger hasn't reported its theme yet, or
+    no theme has that name.
     """
     if (coordinator := _coordinator(hass, connection, msg)) is None:
         return
-    theme = themes.current_theme(coordinator)
+    theme = _theme(coordinator, msg.get("theme"))
     connection.send_result(
         msg["id"],
         {
@@ -261,6 +271,20 @@ def ws_screensaver(
             "name": theme.get("theme_name"),
             "image_key": _image_key(coordinator, theme),
         },
+    )
+
+
+def _theme(coordinator: PrimeChargerCoordinator, name: str | None) -> dict[str, Any]:
+    """The theme named `name` (the Clock theme list's), else the selected one."""
+    if name is None:
+        return themes.current_theme(coordinator)
+    return next(
+        (
+            theme
+            for theme in themes.all_themes(coordinator).values()
+            if theme.get("theme_name") == name
+        ),
+        {},
     )
 
 
@@ -305,19 +329,20 @@ async def _async_image_url(
 class ScreensaverImageView(HomeAssistantView):
     """The picture of a charger's clock screensaver: <url>/<its device id>.
 
-    Kept in memory (the charger's current one): asked from Anker only when
-    the picture changes. Its key is in the X-Image-Key header.
+    The selected theme's, or with ?theme=<name> that theme's. Kept in memory
+    (the last one served): asked from Anker only when the picture changes.
+    Its key is in the X-Image-Key header.
     """
 
     url = f"{SCREENSAVER_IMAGE_URL}/{{device_id}}"
     name = f"api:{DOMAIN}:screensaver_image"
 
     async def get(self, request: web.Request, device_id: str) -> web.Response:
-        """Return the picture of the selected theme."""
+        """Return the picture of the selected theme, or of the one named."""
         hass = request.app[KEY_HASS]
         if (coordinator := _find(hass, device_id)) is None:
             raise web.HTTPNotFound
-        theme = themes.current_theme(coordinator)
+        theme = _theme(coordinator, request.query.get("theme"))
         if (key := _image_key(coordinator, theme)) is None:
             raise web.HTTPNotFound
         lock = _image_locks.setdefault(coordinator, asyncio.Lock())

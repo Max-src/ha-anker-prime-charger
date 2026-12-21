@@ -88,9 +88,14 @@ async def test_command_gives_the_screen_entities(
     }
 
 
-async def screensaver(hass: HomeAssistant, ws: WebSocketGenerator) -> dict:
+async def screensaver(
+    hass: HomeAssistant, ws: WebSocketGenerator, theme: str | None = None
+) -> dict:
     client = await ws(hass)
-    await client.send_json_auto_id({"type": "anker_prime_charger/screensaver"})
+    message = {"type": "anker_prime_charger/screensaver"}
+    if theme is not None:
+        message["theme"] = theme
+    await client.send_json_auto_id(message)
     msg = await client.receive_json()
     assert msg["success"], msg
     return msg["result"]
@@ -124,6 +129,49 @@ async def test_screensaver_of_each_kind(
         "name": "Custom - Custom 2",
         "image_key": "custom:47833:/custom/x.jpg",
     }
+
+
+async def test_screensaver_by_name(
+    hass: HomeAssistant,
+    cloud: FakeCloud,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """Asked by name: that theme's, whichever is selected (none: unknown)."""
+    assert await screensaver(hass, hass_ws_client, "Custom - Custom 2") == {
+        "kind": "custom",
+        "name": "Custom - Custom 2",
+        "image_key": "custom:47833:/custom/x.jpg",
+    }
+    assert await screensaver(hass, hass_ws_client, "Standard Style - Theme 2") == {
+        "kind": "style_2",
+        "name": "Standard Style - Theme 2",
+        "image_key": None,
+    }
+    assert await screensaver(hass, hass_ws_client, "No such theme") == {
+        "kind": None,
+        "name": None,
+        "image_key": None,
+    }
+
+
+async def test_screensaver_picture_by_name(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,  # before the setup: its web session
+    cloud: FakeCloud,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+) -> None:
+    """?theme=<name>: that theme's picture, not the selected one's."""
+    aioclient_mock.get(fresh_link("/custom/x.jpg"), content=b"custom")
+    client = await hass_client()
+    url = f"/api/anker_prime_charger/screensaver_image/{device_id(hass)}"
+    resp = await client.get(url, params={"theme": "Custom - Custom 2"})
+    assert resp.status == 200
+    assert await resp.read() == b"custom"
+    assert resp.headers["X-Image-Key"] == "custom:47833:/custom/x.jpg"
+    resp = await client.get(url, params={"theme": "Standard Style - Theme 1"})
+    assert resp.status == 404  # drawn by the charger: no picture
 
 
 async def test_screensaver_picture_is_kept(

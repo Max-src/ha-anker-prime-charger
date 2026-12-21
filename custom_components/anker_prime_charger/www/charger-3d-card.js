@@ -32,10 +32,16 @@
  * the mouse, the port is highlighted (touch screens have no hover).
  *
  * Tapping the knob wakes the charger's screen (`knob: wake`, the default: its
- * Wake screen button). With `arrows: brightness`, two arrows on the glass
- * beside the display dim and brighten the charger's screen, 5 % a tap; taps
- * in a row are sent as one command once they stop, and the screen shows the
- * brightness meanwhile. A control pulses while its command is on its way.
+ * Wake screen button). With `arrows`, two arrows on the glass, near its ends:
+ * `brightness` dims and brightens the charger's screen, 10 % a tap (to the
+ * next tens); `theme` chooses the previous or next clock theme (going round).
+ * Taps in a row are sent as one command once they stop, and the screen shows
+ * the brightness or the theme's name meanwhile. A control pulses while its command is on its
+ * way. `ports` shows, on the card, the ports' pages: the total, then each
+ * port in use (its power, voltage and current), going round; with
+ * `ports_wake` (the default) the charger's screen wakes too, once the taps
+ * stop (on its power page, each port's power above it: the charger has no
+ * page of a port that Home Assistant can show).
  *
  * With `show_controls`, buttons in its top left corner (empty in the default
  * view: the charger's top edge is lowest there) zoom out and in and
@@ -50,12 +56,13 @@
  *   port_history: true                  # tap a port: its power history (default true)
  *   show_controls: false                # zoom and turn buttons (default false)
  *   knob: wake                          # tap the knob: wake (default) or none
- *   arrows: none                        # none (default) or brightness
+ *   arrows: none                        # none (default), brightness, theme or ports
+ *   ports_wake: true                    # ports: the arrows wake the charger's screen (default true)
  *   view_id: k3x9q2                     # set by the editor
  */
 import { css, html } from "./lib/lit-all.js";
 import { ChargerCard } from "./card-base.js";
-import { chargerSummary, summaryStates } from "./charger.js";
+import { chargerSummary, formatNumber, portStates, readPort, summaryStates } from "./charger.js";
 import { chargerModel, modelStyles } from "./charger-model.js";
 import { screensaverDrawing, screensaverStyles } from "./charger-screensaver.js";
 import { watchScreensaver } from "./screensaver-store.js";
@@ -77,10 +84,16 @@ const BUTTON_TURN = 15; // degrees per press of a turn button
 const REPEAT = { delay: 400, every: 90 }; // ms: a held button repeats
 const SAVE_DELAY = 500; // ms after the last turn
 const TAP_SLOP = 6; // px a tap may move (more: a drag)
-// The screen's brightness (the integration's Brightness: 20-100 %, 5 % steps)
-const BRIGHTNESS = { min: 20, max: 100, step: 5 };
+// The screen's brightness (the integration's Brightness: 20-100 %); the
+// arrows' step (the Brightness entity's is 5 %)
+const BRIGHTNESS = { min: 20, max: 100, step: 10 };
 const BRIGHTNESS_SEND_DELAY = 700; // ms after the last arrow tap
-const NOTE_TIME = 2000; // ms the brightness shows on the screen
+// the clock theme: a little longer, to read its name before the next tap
+const THEME_SEND_DELAY = 1000;
+// the port arrows' wake: once the taps stop
+const PORT_WAKE_DELAY = 700;
+const NOTE_TIME = 2000; // ms the brightness or theme shows on the screen
+const NOTE_LENGTH = 24; // characters of a theme's name shown, between the arrows (longer: cut)
 // The user's frontend data (Home Assistant): {view key: {yaw, pitch}}, the key
 // being a card's view_id, or the charger's device id for a card without one
 const VIEWS_KEY = "anker_prime_charger_3d_views";
@@ -133,7 +146,7 @@ function saveView(hass, key, view) {
 
 /**
  * What an event happened on (charger-model.js), if anything: a port's id
- * ("c1") or a control's ("knob", "dimmer", "brighter").
+ * ("c1") or a control's ("knob", "left", "right").
  */
 function targetAt(event) {
   for (const element of event.composedPath()) {
@@ -144,7 +157,7 @@ function targetAt(event) {
   return undefined;
 }
 
-const CONTROLS = ["knob", "dimmer", "brighter"];
+const CONTROLS = ["knob", "left", "right"];
 
 const clamp = (pitch) => Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pitch));
 const clampZoom = (zoom) => Math.max(ZOOM_LIMITS[0], Math.min(ZOOM_LIMITS[1], zoom));
@@ -168,6 +181,7 @@ class Charger3dCard extends ChargerCard {
     _hover: { state: true },
     _busy: { state: true },
     _note: { state: true },
+    _portPage: { state: true },
     _brightnessTarget: { state: true },
   };
 
@@ -231,9 +245,19 @@ class Charger3dCard extends ChargerCard {
           options: [
             { value: "none", label: "3d.arrows.none" },
             { value: "brightness", label: "3d.arrows.brightness" },
+            { value: "theme", label: "3d.arrows.theme" },
+            { value: "ports", label: "3d.arrows.ports" },
           ],
         },
       },
+    },
+    {
+      name: "ports_wake",
+      label: "3d.ports_wake",
+      helper: "3d.ports_wake.helper",
+      default: true,
+      shownWhen: { arrows: "ports" },
+      selector: { boolean: {} },
     },
     {
       name: "screen",
@@ -332,8 +356,11 @@ class Charger3dCard extends ChargerCard {
     this._stopScreensaver = this._screensaverKey = undefined;
     // turned just before leaving the page: saved now
     if (this._saveTimer) this._saveView();
-    // a brightness not sent yet: sent now
+    // a brightness or theme not sent yet: sent now
     if (this._brightnessTimer) this._sendBrightness();
+    if (this._themeTimer) this._sendTheme();
+    clearTimeout(this._portWakeTimer);
+    this._portWakeTimer = undefined;
     clearTimeout(this._noteTimer);
     this._note = this._noteTimer = undefined;
   }
@@ -368,6 +395,10 @@ class Charger3dCard extends ChargerCard {
   _watched(hass) {
     const screen = this._charger.screen || {};
     const states = [...summaryStates(hass, this._charger), hass.states[screen.brightness], hass.states[screen.wake]];
+    // the ports' pages: their voltage and current too
+    if (this._config?.arrows === "ports") {
+      states.push(...this._charger.ports.flatMap((port) => portStates(hass, port)));
+    }
     if (!this._showsScreensaver) return states;
     const ids = [screen.page, screen.theme, screen.time_display, screen.clock_format];
     return [...states, ...ids.map((id) => hass.states[id])];
@@ -624,9 +655,8 @@ class Charger3dCard extends ChargerCard {
 
   /** A tap on a port (its history) or a control. */
   _activate(id) {
-    if (id === "knob") this._wake();
-    else if (id === "dimmer") this._stepBrightness(-BRIGHTNESS.step, id);
-    else if (id === "brighter") this._stepBrightness(BRIGHTNESS.step, id);
+    if (id === "knob") this._wake("knob");
+    else if (id === "left" || id === "right") this._onArrow(id, id === "left" ? -1 : 1);
     else this._openPort(id);
   }
 
@@ -681,11 +711,57 @@ class Charger3dCard extends ChargerCard {
     if (this._config?.arrows === "brightness" && screen.brightness) {
       const value = available(screen.brightness) ? this._brightness() : null;
       controls.push(
-        { id: "dimmer", label: t(this.hass, "3d.dimmer"), disabled: value === null || value <= BRIGHTNESS.min },
-        { id: "brighter", label: t(this.hass, "3d.brighter"), disabled: value === null || value >= BRIGHTNESS.max },
+        { id: "left", label: t(this.hass, "3d.dimmer"), disabled: value === null || value <= BRIGHTNESS.min },
+        { id: "right", label: t(this.hass, "3d.brighter"), disabled: value === null || value >= BRIGHTNESS.max },
+      );
+    }
+    if (this._config?.arrows === "ports") {
+      controls.push(
+        { id: "left", label: t(this.hass, "3d.port.previous"), disabled: false },
+        { id: "right", label: t(this.hass, "3d.port.next"), disabled: false },
+      );
+    }
+    if (this._config?.arrows === "theme" && screen.theme) {
+      const disabled = !available(screen.theme) || this._themes().length < 2;
+      controls.push(
+        { id: "left", label: t(this.hass, "3d.theme.previous"), disabled },
+        { id: "right", label: t(this.hass, "3d.theme.next"), disabled },
       );
     }
     return controls;
+  }
+
+  /** An arrow tapped: a step of what the arrows change (-1 left, 1 right). */
+  _onArrow(id, direction) {
+    const arrows = this._config?.arrows;
+    if (arrows === "theme") this._stepTheme(direction, id);
+    else if (arrows === "ports") this._stepPort(direction, id);
+    else this._stepBrightness(direction, id);
+  }
+
+  /** The port whose page the screen shows (a port in use), else undefined:
+   * the screen as usual. */
+  _shownPort() {
+    if (this._config?.arrows !== "ports" || !this._portPage) return undefined;
+    const port = this._charger?.ports.find((item) => item.id === this._portPage);
+    const read = port && readPort(this.hass, port);
+    return read?.isConnected ? read : undefined;
+  }
+
+  /** An arrow: the previous or next page, the total then each port in use
+   * (going round); with ports_wake, the charger's screen wakes once the taps
+   * stop. */
+  _stepPort(direction, id) {
+    const inUse = this._charger.ports.filter((port) => readPort(this.hass, port).isConnected);
+    const pages = [undefined, ...inUse.map((port) => port.id)];
+    const index = Math.max(0, pages.indexOf(this._shownPort()?.id));
+    this._portPage = pages[(index + direction + pages.length) % pages.length];
+    if (this._config?.ports_wake === false || !this._charger.screen?.wake) return;
+    clearTimeout(this._portWakeTimer);
+    this._portWakeTimer = setTimeout(() => {
+      this._portWakeTimer = undefined;
+      this._wake(id);
+    }, PORT_WAKE_DELAY);
   }
 
   _setBusy(id, busy) {
@@ -695,26 +771,33 @@ class Charger3dCard extends ChargerCard {
     this._busy = next;
   }
 
-  /** The knob: press the Wake screen button (the page estimate follows). */
-  async _wake() {
-    const control = this._screenControls().find((item) => item.id === "knob");
-    if (!control || control.disabled || this._busy.has("knob")) return;
-    this._setBusy("knob", true);
+  /** The knob, or a port arrow (`id`, pulsing meanwhile): press the Wake
+   * screen button (the page estimate follows). */
+  async _wake(id) {
+    const entityId = this._charger?.screen?.wake;
+    const state = entityId && this.hass.states[entityId]?.state;
+    if (!state || state === "unavailable" || this._busy.has(id)) return;
+    if (id === "knob" && !this._screenControls().some((item) => item.id === "knob")) return;
+    this._setBusy(id, true);
     try {
-      await this.hass.callService("button", "press", { entity_id: this._charger.screen.wake });
+      await this.hass.callService("button", "press", { entity_id: entityId });
     } catch {
       // Home Assistant shows the error
     } finally {
-      this._setBusy("knob", false);
+      this._setBusy(id, false);
     }
   }
 
-  /** An arrow: the brightness shown at once, sent once the taps stop. */
-  _stepBrightness(delta, id) {
+  /** An arrow (-1 left, 1 right): the brightness shown at once, sent once
+   * the taps stop. */
+  _stepBrightness(direction, id) {
     const control = this._screenControls().find((item) => item.id === id);
     const current = this._brightness();
     if (!control || control.disabled || current === null) return;
-    const next = Math.max(BRIGHTNESS.min, Math.min(BRIGHTNESS.max, current + delta));
+    // to the next tens that way (65 %: 70 % or 60 %)
+    const { step } = BRIGHTNESS;
+    const tens = direction > 0 ? Math.floor(current / step) + 1 : Math.ceil(current / step) - 1;
+    const next = Math.max(BRIGHTNESS.min, Math.min(BRIGHTNESS.max, tens * step));
     this._brightnessTarget = next;
     this._brightnessArrow = id;
     this._showNote(t(this.hass, "3d.brightness", { value: next }));
@@ -741,9 +824,59 @@ class Charger3dCard extends ChargerCard {
     }
   }
 
-  /** A short note on the screen (the brightness being set). */
-  _showNote(text) {
-    this._note = text;
+  /** The clock themes, in the Clock theme list's order. */
+  _themes() {
+    const id = this._charger?.screen?.theme;
+    const options = id ? this.hass.states[id]?.attributes?.options : undefined;
+    return Array.isArray(options) ? options : [];
+  }
+
+  /** An arrow: the previous or next theme's name shown at once (going round),
+   * sent once the taps stop. */
+  _stepTheme(direction, id) {
+    const control = this._screenControls().find((item) => item.id === id);
+    const themes = this._themes();
+    if (!control || control.disabled || themes.length < 2) return;
+    const current = this._themeTarget ?? this.hass.states[this._charger.screen.theme]?.state;
+    const index = themes.indexOf(current);
+    // a theme not in the list: the first (right) or the last (left)
+    const next = index < 0 ? (direction > 0 ? 0 : themes.length - 1) : index + direction;
+    this._themeTarget = themes[(next + themes.length) % themes.length];
+    this._themeArrow = id;
+    const name = this._themeTarget;
+    this._showNote(name.length > NOTE_LENGTH ? `${name.slice(0, NOTE_LENGTH - 1)}…` : name, true);
+    clearTimeout(this._themeTimer);
+    this._themeTimer = setTimeout(() => this._sendTheme(), THEME_SEND_DELAY);
+  }
+
+  async _sendTheme() {
+    clearTimeout(this._themeTimer);
+    this._themeTimer = undefined;
+    const option = this._themeTarget;
+    const arrow = this._themeArrow;
+    const entityId = this._charger?.screen?.theme;
+    if (option === undefined || !entityId) return;
+    // the one selected already: nothing to send
+    if (option === this.hass.states[entityId]?.state) {
+      this._themeTarget = undefined;
+      return;
+    }
+    this._setBusy(arrow, true);
+    try {
+      await this.hass.callService("select", "select_option", { entity_id: entityId, option });
+    } catch {
+      // Home Assistant shows the error; the charger's theme shows again
+    } finally {
+      this._setBusy(arrow, false);
+      // unless more taps came meanwhile: the charger's theme from now on
+      if (this._themeTarget === option && !this._themeTimer) this._themeTarget = undefined;
+    }
+  }
+
+  /** A short note on the screen (the brightness or theme being set; `small`:
+   * written smaller, for a theme's name). */
+  _showNote(text, small = false) {
+    this._note = { text, small };
     clearTimeout(this._noteTimer);
     this._noteTimer = setTimeout(() => {
       this._note = this._noteTimer = undefined;
@@ -810,7 +943,18 @@ class Charger3dCard extends ChargerCard {
 
   /** What the screen shows (chargerModel's `screen`). */
   _screen(charger, total) {
-    if (this._note) return { mode: "note", text: this._note };
+    if (this._note) return { mode: "note", ...this._note };
+    const port = this._shownPort();
+    if (port) {
+      const hass = this.hass;
+      return {
+        mode: "port",
+        port: port.id,
+        name: port.label,
+        power: `${formatNumber(hass, port.watts)} W`,
+        detail: `${formatNumber(hass, port.volts)} V · ${formatNumber(hass, port.amps, 2)} A`,
+      };
+    }
     const mode = this._page(charger);
     if (mode === "off") return { mode };
     // the clock once the screensaver is known; dark until then (the first
