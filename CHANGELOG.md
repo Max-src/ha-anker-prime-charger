@@ -5,13 +5,16 @@ Notable changes to the Anker Prime Charger integration. Earlier versions are des
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-21
+
 ### Added
 
 - 3D card: the **Arrows beside the screen** can also choose the **Clock theme** (previous or
   next, going round the list); the card's screen shows the theme's name meanwhile.
 - 3D card: or the arrows can go through the **Ports**: the total, then each port in use, its name
-  large beside its power, voltage and current on the card's screen, and the port highlighted. With **Port arrows wake the charger** (on by
-  default) the charger's screen wakes on its power page too, once you stop tapping.
+  large beside its power, voltage and current on the card's screen, and the port highlighted.
+  With **Port arrows wake the charger** (on by default) the charger's screen wakes on its power
+  page too, once you stop tapping.
 
 ### Changed
 
@@ -24,9 +27,9 @@ Notable changes to the Anker Prime Charger integration. Earlier versions are des
 
 - When the Anker MQTT server couldn't be reached (an internet outage), each failed connection
   attempt left a network thread and its socket running, retrying forever. After a few hours,
-  Home Assistant ran out of file descriptors and stopped
-  ([#1](https://github.com/Max-src/ha-anker-prime-charger/issues/1)). A failed attempt now
-  stops them.
+  Home Assistant ran out of file descriptors and stopped. A failed attempt now stops them
+  ([#1](https://github.com/Max-src/ha-anker-prime-charger/issues/1), reported and diagnosed by
+  [@ironboy1](https://github.com/ironboy1)).
 - 3D card: the knob under the mouse glows around its shape (instead of a flat disc in the air),
   and a cable in front of a port's or arrow's tint hides it.
 - 3D card: the cables are drawn as shaded tubes with a finer braid, without the dark outline, and
