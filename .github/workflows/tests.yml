@@ -48,7 +48,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install "${{ matrix.package }}"
-          pip install aiofiles cryptography paho-mqtt
+          # Home Assistant's own pins (package_constraints.txt, in its package):
+          # without them pip takes the newest habluetooth etc., which the test
+          # plugin may not support (habluetooth 10 dropped util.recover_adapter,
+          # patched by the plugin's bluetooth fixture for every test).
+          constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
+          pip install -c "$constraints" habluetooth bluetooth-adapters bluetooth-auto-recovery aiofiles cryptography paho-mqtt
+          pip list | grep -iE "^(habluetooth|bluetooth-adapters|bluetooth-auto-recovery|paho-mqtt) "
       - name: Home Assistant version
         run: python -c "from homeassistant.const import __version__; print(__version__)"
       - name: Run tests
