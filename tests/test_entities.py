@@ -83,6 +83,35 @@ async def test_energy(
     )
 
 
+async def test_energy_counts_unchanged_readings(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    cloud: FakeCloud,
+    setup_entry: MockConfigEntry,
+) -> None:
+    """Statuses that change nothing count too: idle time adds no energy later."""
+
+    async def status(power: float) -> None:
+        freezer.tick(timedelta(seconds=30))
+        cloud.mqtt.deliver({"usbc_1_power": power})
+        await hass.async_block_till_done()
+
+    await status(0.0)
+    before = float(state(hass, "sensor", "usbc_1_energy"))
+    for _ in range(18):  # 9 minutes idle
+        await status(0.0)
+    assert float(state(hass, "sensor", "usbc_1_energy")) == before
+    await status(120.0)
+    # 30 s from 0 to 120 W: 0.5 Wh, not 9.5 minutes of it
+    energy = float(state(hass, "sensor", "usbc_1_energy"))
+    assert energy - before == pytest.approx(0.0005)
+    # a steady load shows as it goes: 1 Wh each 30 s
+    await status(120.0)
+    assert float(state(hass, "sensor", "usbc_1_energy")) == pytest.approx(
+        energy + 0.001
+    )
+
+
 async def test_energy_ignores_a_clock_set_back(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,

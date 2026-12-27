@@ -162,11 +162,12 @@ class EnergySensor(PrimeChargerEntity, RestoreSensor):
     """Energy delivered by some ports, for the Energy dashboard.
 
     The charger only reports power, so this adds up power x time at each
-    update (trapezoidal rule: the mean of the power at the last update and
-    now, so a device plugged in or out between two updates counts half the
-    interval, not all or nothing). Time while the charger is unavailable or
-    Home Assistant is stopped isn't counted. The total is kept across
-    restarts.
+    message, also when no value changed: otherwise a device plugged in after
+    idle time would count since the last change. Trapezoidal rule: the mean of
+    the power at the last message and now, so a device plugged in or out
+    between two messages counts half the interval, not all or nothing. Time
+    while the charger is unavailable or Home Assistant is stopped isn't
+    counted. The total is kept across restarts.
     """
 
     _needs_key = False
@@ -200,6 +201,17 @@ class EnergySensor(PrimeChargerEntity, RestoreSensor):
         if (last := await self.async_get_last_sensor_data()) is not None:
             self._energy = to_number(last.native_value) or 0.0
         self._sample()
+        self.async_on_remove(
+            self.coordinator.async_add_message_listener(self._async_message)
+        )
+
+    @callback
+    def _async_message(self) -> None:
+        """Count the time since the last message; show the total if it rose."""
+        before = self.native_value
+        self._sample()
+        if self.native_value != before:
+            self.async_write_ha_state()
 
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
@@ -218,7 +230,7 @@ class EnergySensor(PrimeChargerEntity, RestoreSensor):
         return summed_power(self.coordinator.data or {}, self._outputs)
 
     def _sample(self) -> None:
-        """Add the energy since the last update, and remember the current power."""
+        """Add the energy since the last message, and remember the current power."""
         now = dt_util.utcnow()
         power = self._power() if self.coordinator.last_update_success else None
         if self._last is not None and power is not None:
@@ -231,7 +243,9 @@ class EnergySensor(PrimeChargerEntity, RestoreSensor):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        self._sample()
+        # counted at the charger's messages (_async_message); not while it is offline
+        if not self.coordinator.last_update_success:
+            self._last = None
         super()._handle_coordinator_update()
 
     @property

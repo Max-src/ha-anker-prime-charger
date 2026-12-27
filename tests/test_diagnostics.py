@@ -33,7 +33,8 @@ async def test_diagnostics(hass: HomeAssistant, setup_entry: MockConfigEntry) ->
     assert diag["cloud"]["unlocked_animations"][0]["egg_type"] == 5
 
     dumped = json.dumps(diag, default=str)
-    for secret in (EMAIL, PASSWORD, SN, "250W Prime Charger"):
+    assert "MacBook" in str(setup_entry.runtime_data.device)
+    for secret in (EMAIL, PASSWORD, SN, "250W Prime Charger", "MacBook"):
         assert secret not in dumped
 
 

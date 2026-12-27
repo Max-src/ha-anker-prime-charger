@@ -5,6 +5,33 @@ Notable changes to the Anker Prime Charger integration. Earlier versions are des
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-27
+
+### Changed
+
+- **Energy** goes up with every status of the charger while a port delivers power, instead of only
+  when a reading changes.
+- Diagnostics no longer contain the ports' labels.
+
+### Fixed
+
+- When the charger was offline while Home Assistant started, each setup attempt (about one every
+  80 seconds) left its connection to the Anker MQTT server open. A failed setup now closes it.
+- **Energy** was too high after the charger had been idle: a device plugged in was counted as if it
+  had drawn power for part of the idle time (up to about 10 minutes), and energy could be too low
+  when a steady load stopped. Totals already recorded are not corrected.
+- When Anker refuses the login while the integration is running (a changed password, say), Home
+  Assistant now asks for the new password; it logged an unexpected error at every status request.
+- After a failed attempt to open a new connection to the Anker server, the next one is made at the
+  next status request, instead of 90 seconds later.
+- A status request, a command and fast updates could each open a connection at the same time after
+  an outage; they now share one. A connection being made while the integration is reloaded or
+  removed is closed too.
+- The dashboard cards were missing after the last charger was removed and added again, until Home
+  Assistant was restarted.
+- Adding a clock image that is far too large (in pixels) now says that it can't be read, instead of
+  failing with an unexpected error.
+
 ## [0.20.0] - 2026-12-21
 
 ### Added

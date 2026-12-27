@@ -15,11 +15,13 @@ from pytest_homeassistant_custom_component.typing import (
 )
 
 from custom_components.anker_prime_charger import frontend
+from custom_components.anker_prime_charger.const import DOMAIN
 from custom_components.anker_prime_charger.frontend import (
     CACHE_CONTROL,
     CARDS_MODULE,
     WWW,
     CardFilesView,
+    async_load_cards,
     async_remove_frontend,
 )
 from homeassistant.components.lovelace.const import LOVELACE_DATA
@@ -27,7 +29,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import KEY_HASS
 from homeassistant.setup import async_setup_component
 
-from .conftest import STOCK_THEME_URL, FakeCloud, fresh_link
+from .conftest import ENTRY_DATA, SN, STOCK_THEME_URL, FakeCloud, fresh_link
 from .helpers import device_id, entity_id
 
 
@@ -360,7 +362,7 @@ async def test_every_card_file_exists() -> None:
 
 
 async def test_cards_are_a_dashboard_resource_until_removed(
-    hass: HomeAssistant, entry: MockConfigEntry
+    hass: HomeAssistant, cloud: FakeCloud, entry: MockConfigEntry
 ) -> None:
     """Registered once (also after a restart), removed with the last charger."""
     assert await async_setup_component(hass, "lovelace", {})
@@ -373,6 +375,14 @@ async def test_cards_are_a_dashboard_resource_until_removed(
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert CARDS_MODULE not in [item["url"] for item in resources.async_items()]
+
+    # a charger added again, without a restart: the cards are back
+    again = MockConfigEntry(domain=DOMAIN, unique_id=SN, data=dict(ENTRY_DATA))
+    again.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(again.entry_id)
+    await hass.async_block_till_done()
+    urls = [item["url"] for item in resources.async_items()]
+    assert urls.count(CARDS_MODULE) == 1
 
 
 async def test_injected_cards_are_removed_with_the_last_charger(
@@ -390,3 +400,6 @@ async def test_injected_cards_are_removed_with_the_last_charger(
     assert CARDS_MODULE not in hass.data[DATA_EXTRA_MODULE_URL].urls
     await async_remove_frontend(hass)  # not there any more: nothing to do
     assert changes == [("removed", CARDS_MODULE)]
+    await async_load_cards(hass)
+    await async_load_cards(hass)  # there already: nothing to do
+    assert changes == [("removed", CARDS_MODULE), ("added", CARDS_MODULE)]

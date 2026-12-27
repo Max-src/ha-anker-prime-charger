@@ -72,12 +72,22 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
     hass.http.register_view(ScreensaverImageView())
     websocket_api.async_register_command(hass, ws_charger)
     websocket_api.async_register_command(hass, ws_screensaver)
+    await async_load_cards(hass)
+
+
+async def async_load_cards(hass: HomeAssistant) -> None:
+    """Make the dashboards load the cards (nothing happens if they do already)."""
     if await _async_add_resource(hass) or "frontend" not in hass.config.components:
         return
     # resources in YAML: load the cards with every page instead (not stored)
-    from homeassistant.components.frontend import add_extra_js_url
+    from homeassistant.components.frontend import (
+        DATA_EXTRA_MODULE_URL,
+        add_extra_js_url,
+    )
 
-    add_extra_js_url(hass, CARDS_MODULE)
+    urls = hass.data.get(DATA_EXTRA_MODULE_URL)
+    if urls is None or CARDS_MODULE not in urls.urls:
+        add_extra_js_url(hass, CARDS_MODULE)
 
 
 async def async_remove_frontend(hass: HomeAssistant) -> None:

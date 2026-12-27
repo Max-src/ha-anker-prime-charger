@@ -124,13 +124,19 @@ async def async_start_mqtt(
     """Start the MQTT session (connect, register the callback).
 
     The session is created here first so its certificate files go to
-    storage_dir (the library writes them for the session's lifetime).
+    storage_dir (the library writes them for the session's lifetime). If
+    starting fails (or is cancelled), nothing of it is left: the library would
+    keep a session that never connects.
     """
     if api.mqttsession is None:
         api.mqttsession = await hass.async_add_executor_job(
             _new_mqtt_session, hass, api
         )
-    return await api.startMqttSession(message_callback=message_callback)
+    try:
+        return await api.startMqttSession(message_callback=message_callback)
+    except BaseException:
+        await async_stop_mqtt(hass, api)
+        raise
 
 
 class MqttSession(AnkerSolixMqttSession):

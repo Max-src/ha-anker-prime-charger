@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
+from aiohttp import ClientError
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -14,9 +19,12 @@ from pytest_homeassistant_custom_component.common import (
 from custom_components.anker_prime_charger import library
 from custom_components.anker_prime_charger.const import DOMAIN
 from custom_components.anker_prime_charger.solixapi import errors
+from custom_components.anker_prime_charger.solixapi.api import AnkerSolixApi
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .conftest import EMAIL, SN, FakeCloud
 from .helpers import entity_id, state
@@ -218,3 +226,101 @@ async def test_mqtt_reconnects_after_disconnect(
     assert cloud.mqtt.connected
     assert cloud.mqtt.subscriptions == {f"dt/anker_power/A2345/{SN}/#"}
     assert state(hass, "sensor", "usbc_1_power") == "6.3"
+
+
+async def test_failed_setups_leave_no_mqtt_session(
+    hass: HomeAssistant, cloud: FakeCloud, entry: MockConfigEntry
+) -> None:
+    """A charger offline at startup: each retry stops its own MQTT session."""
+    sessions = []
+    stop = library.async_stop_mqtt
+
+    async def spy(hass: HomeAssistant, api: AnkerSolixApi) -> None:
+        sessions.append(api.mqttsession)
+        await stop(hass, api)
+
+    cloud.charger_silent = True
+    with patch.object(library, "async_stop_mqtt", spy):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert len(cloud.apis) == len(sessions) == 2
+    assert all(session and not session.connected for session in sessions)
+    assert all(api.mqttsession is None for api in cloud.apis)
+
+
+async def test_one_connection_at_a_time(
+    hass: HomeAssistant, cloud: FakeCloud, setup_entry: MockConfigEntry
+) -> None:
+    """Callers that find the connection down together share the new one."""
+    coordinator = setup_entry.runtime_data
+    await library.async_stop_mqtt(hass, cloud.api)
+    start = cloud.api.startMqttSession.side_effect
+
+    async def slow_start(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.01)
+        return await start(*args, **kwargs)
+
+    cloud.api.startMqttSession = AsyncMock(side_effect=slow_start)
+    await asyncio.gather(*(coordinator.async_ensure_mqtt() for _ in range(3)))
+    assert cloud.api.startMqttSession.await_count == 1
+
+
+async def test_stop_during_a_connection(
+    hass: HomeAssistant, cloud: FakeCloud, setup_entry: MockConfigEntry
+) -> None:
+    """Stopped while connecting: that connection is stopped too, and none follows."""
+    coordinator = setup_entry.runtime_data
+    await library.async_stop_mqtt(hass, cloud.api)
+    start = cloud.api.startMqttSession.side_effect
+    connecting = asyncio.Event()
+
+    async def slow_start(*args: Any, **kwargs: Any) -> Any:
+        connecting.set()
+        await asyncio.sleep(0.01)
+        return await start(*args, **kwargs)
+
+    cloud.api.startMqttSession = AsyncMock(side_effect=slow_start)
+    task = hass.async_create_task(coordinator.async_ensure_mqtt())
+    await connecting.wait()
+    await coordinator.async_stop()
+    await task
+    assert cloud.api.mqttsession is None
+    with pytest.raises(UpdateFailed):
+        await coordinator.async_ensure_mqtt()
+    assert cloud.api.startMqttSession.await_count == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "reauth"),
+    [
+        (errors.InvalidCredentialsError("refused"), True),
+        (errors.AuthorizationError("refused"), True),
+        (errors.ConnectError("down"), False),
+        (ClientError("down"), False),
+    ],
+)
+async def test_errors_of_a_new_mqtt_session(
+    hass: HomeAssistant,
+    cloud: FakeCloud,
+    setup_entry: MockConfigEntry,
+    error: Exception,
+    reauth: bool,
+) -> None:
+    """A refused login asks for the password; other errors are retried at each poll."""
+    coordinator = setup_entry.runtime_data
+    await library.async_stop_mqtt(hass, cloud.api)
+    start = cloud.api.startMqttSession
+    cloud.api.startMqttSession = AsyncMock(side_effect=error)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    expected = ConfigEntryAuthFailed if reauth else UpdateFailed
+    assert isinstance(coordinator.last_exception, expected)
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["source"] for f in flows] == [SOURCE_REAUTH] * reauth
+
+    # no half-made session is left to wait for: the next poll connects
+    assert cloud.api.mqttsession is None
+    cloud.api.startMqttSession = start
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success

@@ -24,7 +24,8 @@ noted in screen_woke, for the estimate of what the screen shows (screen.py).
 A dropped MQTT connection is left to paho, which reconnects by itself (its
 network thread keeps running). Only when it hasn't managed after
 MQTT_RECONNECT_GRACE is the session replaced, its thread stopped in the
-executor (stopping it joins the thread).
+executor (stopping it joins the thread). One caller at a time connects: a
+poll, a command and fast updates may all find the connection down at once.
 
 The charger's firmware versions (message 0830) are asked for at the first
 poll, then daily and after a firmware update; the charger's firmware in the
@@ -38,11 +39,12 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any, Final
 
+from aiohttp import ClientError
 from paho.mqtt.client import MQTT_ERR_SUCCESS
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -66,6 +68,7 @@ from .mqtt_extensions import (
     VERSION_REQUEST_COMMAND,
     VERSION_REQUEST_PARAMETER,
 )
+from .solixapi import errors
 from .solixapi.api import AnkerSolixApi
 from .solixapi.mqtt_charger import SolixMqttDeviceCharger
 from .solixapi.mqttcmdmap import SolixMqttCommands
@@ -131,12 +134,16 @@ class PrimeChargerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._polls = 0
         # Since when the MQTT connection is down (None while connected)
         self._mqtt_down_since: datetime | None = None
+        # One (re)connection at a time, and none once stopped
+        self._mqtt_lock = asyncio.Lock()
+        self._stopped = False
         # The last live port values message (0303; fast updates)
         self.last_live_message: datetime | None = None
         # When the firmware versions were last asked for
         self._versions_requested: datetime | None = None
         self._cloud_task: asyncio.Task[None] | None = None
         self._egg_listeners: set[Callable[[int], None]] = set()
+        self._message_listeners: set[Callable[[], None]] = set()
         # While the library handles a message: whether it reported new values
         self._in_message = False
         self._message_changed = False
@@ -161,8 +168,17 @@ class PrimeChargerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_ensure_mqtt(self) -> SolixMqttDeviceCharger:
         """(Re)connect to the MQTT broker and subscribe; return the charger's MQTT device.
 
-        Raises MqttReconnecting while paho reconnects a dropped connection.
+        Raises MqttReconnecting while paho reconnects a dropped connection,
+        ConfigEntryAuthFailed when the Anker login is refused, and UpdateFailed
+        when the connection can't be made.
         """
+        async with self._mqtt_lock:
+            if self._stopped:
+                raise translated(UpdateFailed, "mqtt_connect_failed")
+            return await self._async_connect_mqtt()
+
+    async def _async_connect_mqtt(self) -> SolixMqttDeviceCharger:
+        """async_ensure_mqtt, for one caller at a time."""
         session = self.api.mqttsession
         if session and not session.is_connected():
             now = dt_util.utcnow()
@@ -176,13 +192,20 @@ class PrimeChargerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._mqtt_down_since = None
         if not session:
             LOGGER.debug("Connecting to Anker MQTT server")
-            session = await library.async_start_mqtt(
-                self.hass,
-                self.api,
-                # the library's MessageCallback says bool for the 7th argument;
-                # it passes the decoded values (dict), as _mqtt_message expects
-                self._mqtt_message,  # type: ignore[arg-type]
-            )
+            try:
+                session = await library.async_start_mqtt(
+                    self.hass,
+                    self.api,
+                    # the library's MessageCallback says bool for the 7th argument;
+                    # it passes the decoded values (dict), as _mqtt_message expects
+                    self._mqtt_message,  # type: ignore[arg-type]
+                )
+            except (errors.AuthorizationError, errors.InvalidCredentialsError) as err:
+                raise translated(
+                    ConfigEntryAuthFailed, "auth_failed", error=err
+                ) from err
+            except (ClientError, TimeoutError, errors.AnkerSolixError) as err:
+                raise translated(UpdateFailed, "cloud_unreachable", error=err) from err
             if not session:
                 raise translated(UpdateFailed, "mqtt_connect_failed")
             self.api.mqtt_update_callback(self._mqtt_update)
@@ -279,14 +302,15 @@ class PrimeChargerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         issues.async_heard(self.hass, self.config_entry)
         recovered = not self.last_update_success
         self.last_update_success = True
-        self._async_push(force=recovered)
+        self._async_push(force=recovered, message=True)
 
     @callback
-    def _async_push(self, force: bool = False) -> None:
+    def _async_push(self, force: bool = False, message: bool = False) -> None:
         """Hand the current values to the entities, keeping the poll schedule.
 
         (async_set_updated_data would restart the poll interval.) Entities are
-        only updated when a value changed, or with `force`.
+        only updated when a value changed, or with `force`. The message listeners
+        are called first, for a `message` of the charger.
         """
         data = self._snapshot()
         if self.data is not None and screen.plugged_changed(self.data, data):
@@ -294,6 +318,9 @@ class PrimeChargerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._async_check_firmware(self.data or {}, data)
         unchanged = self.data is not None and _values(data) == _values(self.data)
         self.data = data
+        if message:
+            for listener in list(self._message_listeners):
+                listener()
         if force or not unchanged:
             self.async_update_listeners()
 
@@ -321,6 +348,12 @@ class PrimeChargerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Call `listener(animation type)` when the charger plays a hidden animation."""
         self._egg_listeners.add(listener)
         return lambda: self._egg_listeners.discard(listener)
+
+    @callback
+    def async_add_message_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        """Call `listener` at each message, also when no value changed."""
+        self._message_listeners.add(listener)
+        return lambda: self._message_listeners.discard(listener)
 
     # --- Polling --------------------------------------------------------------
 
@@ -471,9 +504,14 @@ class PrimeChargerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._async_push(force=force)
 
     async def async_stop(self) -> None:
-        """Stop fast updates and disconnect MQTT (paho joins a thread: off-loop)."""
+        """Stop fast updates and disconnect MQTT for good (paho joins a thread: off-loop).
+
+        Waits for a connection being made, so that it is stopped too.
+        """
         self.fast_updates.stop()
-        await library.async_stop_mqtt(self.hass, self.api)
+        self._stopped = True
+        async with self._mqtt_lock:
+            await library.async_stop_mqtt(self.hass, self.api)
 
 
 def _values(data: dict[str, Any]) -> dict[str, Any]:

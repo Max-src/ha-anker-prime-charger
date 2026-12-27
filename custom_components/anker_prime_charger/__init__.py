@@ -20,7 +20,7 @@ from . import issues
 from .const import CONF_DEVICE_SN, CONF_SERVER, DOMAIN
 from .coordinator import PrimeChargerConfigEntry, PrimeChargerCoordinator
 from .entity import charger_device_info
-from .frontend import async_remove_frontend, async_setup_frontend
+from .frontend import async_load_cards, async_remove_frontend, async_setup_frontend
 from .helpers import translated
 from .library import async_create_api, remove_login_cache
 from .ports import PORTS
@@ -91,15 +91,22 @@ async def async_setup_entry(
 
     _remove_retired_entities(hass, entry)
     coordinator = PrimeChargerCoordinator(hass, entry, api, device_sn)
-    await coordinator.async_config_entry_first_refresh()
-    entry.runtime_data = coordinator
-    # The port devices are child devices of the charger's: register it first
-    charger_device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, **charger_device_info(coordinator)
-    )
-    coordinator.charger_device_id = charger_device.id
+    try:
+        await coordinator.async_config_entry_first_refresh()
+        entry.runtime_data = coordinator
+        # The port devices are child devices of the charger's: register it first
+        charger_device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id, **charger_device_info(coordinator)
+        )
+        coordinator.charger_device_id = charger_device.id
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        # Each retry has its own MQTT session: this one's would stay connected
+        await coordinator.async_stop()
+        raise
+    # They were removed with the last charger, if this one is added after it
+    await async_load_cards(hass)
     return True
 
 

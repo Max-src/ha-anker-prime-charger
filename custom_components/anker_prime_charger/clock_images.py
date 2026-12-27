@@ -106,7 +106,7 @@ def prepare(data: bytes, fit: str, frame: str = "none") -> bytes:
     try:
         with Image.open(io.BytesIO(data)) as source:
             img = ImageOps.exif_transpose(source).convert("RGB")
-    except (UnidentifiedImageError, OSError) as err:
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as err:
         raise translated(ServiceValidationError, "image_unreadable") from err
     if fit == "fit":
         img = ImageOps.pad(img, SIZE, Image.Resampling.LANCZOS, color=(0, 0, 0))

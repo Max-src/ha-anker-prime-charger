@@ -279,6 +279,16 @@ async def test_list_clock_images(
     ]
 
 
+def test_oversized_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An image Pillow refuses for its size is refused with a clear message."""
+    big = io.BytesIO()
+    Image.new("RGB", (100, 100)).save(big, "PNG")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    with pytest.raises(ServiceValidationError) as err:
+        clock_images.prepare(big.getvalue(), "fill")
+    assert err.value.translation_key == "image_unreadable"
+
+
 def test_frames() -> None:
     """No frame keeps the image as is; the app's frame darkens it, most at the edges."""
     white = io.BytesIO()

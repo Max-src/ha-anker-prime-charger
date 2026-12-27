@@ -46,6 +46,8 @@ TO_REDACT = {
     "image_url",
     "img_url",
     "short_url",
+    # port labels: often a person's or a device's name
+    "remark",
 }
 
 
